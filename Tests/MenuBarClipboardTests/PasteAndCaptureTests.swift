@@ -162,6 +162,32 @@ final class PasteboardWriteTests: XCTestCase {
 
         XCTAssertNil(PasteboardExtractor.extract(from: pasteboard))
     }
+
+    /// Finder can only paste files, so an image restored while Finder is the
+    /// paste target must arrive as a file URL rather than raw image bytes.
+    func testImagePasteTargetedAtFinderWritesAReadableFileURL() throws {
+        let finder = try XCTUnwrap(
+            NSRunningApplication
+                .runningApplications(withBundleIdentifier: "com.apple.finder")
+                .first,
+            "Finder is not running in this session"
+        )
+        let pasteboard = makePasteboard()
+        let png = try XCTUnwrap(makeBitmap().representation(using: .png, properties: [:]))
+        let previousTarget = SystemClipPaster.pasteTarget
+        defer { SystemClipPaster.pasteTarget = previousTarget }
+        SystemClipPaster.pasteTarget = finder
+
+        SystemClipPaster(pasteboard: pasteboard).write(
+            ClipEntry(kind: .image, preview: "Image", data: png)
+        )
+
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+        let url = try XCTUnwrap(urls.first)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(urls.count, 1)
+        XCTAssertEqual(try Data(contentsOf: url), png)
+    }
 }
 
 @MainActor
@@ -178,6 +204,54 @@ final class PasteReadinessTests: XCTestCase {
 
     func testAnyOtherAppIsAcceptableWithoutAKnownTarget() {
         XCTAssertTrue(SystemClipPaster.isReadyToPaste(frontmost: 3, current: 1, target: nil))
+    }
+}
+
+final class PickerActivationPolicyTests: XCTestCase {
+    func testOpeningThePickerNeverActivatesThisApp() {
+        for appWasFrontmost in [true, false] {
+            for hasTarget in [true, false] {
+                let policy = PickerActivationPolicy.forPresentation(
+                    appWasFrontmost: appWasFrontmost,
+                    hasTarget: hasTarget
+                )
+
+                XCTAssertFalse(policy.activatesAppOnShow)
+            }
+        }
+    }
+
+    func testDoesNotReactivateTheTargetWhenItStayedFrontmost() {
+        // The normal case: the picker opens over another app and that app keeps
+        // activation the whole time, so its field keeps the cursor.
+        let policy = PickerActivationPolicy.forPresentation(
+            appWasFrontmost: false,
+            hasTarget: true
+        )
+
+        XCTAssertFalse(policy.activatesAppOnShow)
+        XCTAssertFalse(policy.restoresTargetOnHide)
+    }
+
+    func testRestoresTheTargetWhenThisAppWasAlreadyFrontmost() {
+        // Reopening the picker before focus left this app still deserves a
+        // hand-back on close, or the target would be left without the keyboard.
+        let policy = PickerActivationPolicy.forPresentation(
+            appWasFrontmost: true,
+            hasTarget: true
+        )
+
+        XCTAssertFalse(policy.activatesAppOnShow)
+        XCTAssertTrue(policy.restoresTargetOnHide)
+    }
+
+    func testNothingToRestoreWithoutATarget() {
+        let policy = PickerActivationPolicy.forPresentation(
+            appWasFrontmost: true,
+            hasTarget: false
+        )
+
+        XCTAssertFalse(policy.restoresTargetOnHide)
     }
 }
 
