@@ -21,6 +21,7 @@ final class ClipPickerPanelController: NSObject, NSWindowDelegate {
     private var previewPanel: ImagePreviewPanel?
     private var previousApplication: NSRunningApplication?
     private var lastExternalApplication: NSRunningApplication?
+    private var activationPolicy: PickerActivationPolicy?
     private var keyMonitor: Any?
     private var activationObserver: NSObjectProtocol?
 
@@ -65,17 +66,36 @@ final class ClipPickerPanelController: NSObject, NSWindowDelegate {
         // Reopening before focus has left this app would otherwise record the
         // picker itself as the paste target, and the paste would go nowhere.
         let frontmost = NSWorkspace.shared.frontmostApplication
-        previousApplication = frontmost == .current ? lastExternalApplication : frontmost
+        let appWasFrontmost = frontmost == .current
+        previousApplication = appWasFrontmost ? lastExternalApplication : frontmost
         SystemClipPaster.pasteTarget = previousApplication
+        activationPolicy = PickerActivationPolicy.forPresentation(
+            appWasFrontmost: appWasFrontmost,
+            hasTarget: previousApplication != nil
+        )
         viewModel.prepareForPresentation()
         promptViewModel?.prepareForPresentation()
 
         let panel = panel ?? makePanel()
         self.panel = panel
         moveToCursor(panel)
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        presentWithoutActivating(panel)
         startKeyMonitor()
+    }
+
+    /// Shows the picker without making this app active.
+    ///
+    /// The window is a `.nonactivatingPanel`, so `orderFrontRegardless` puts it
+    /// on screen and `makeKey` gives it keyboard focus while the app the user
+    /// came from stays frontmost. That app therefore keeps the cursor in the
+    /// field it had focused, and the synthetic ⌘V goes back to it when the
+    /// panel closes. Calling `NSApp.activate` here would break exactly that.
+    private func presentWithoutActivating(_ panel: ClipPickerPanel) {
+        if activationPolicy?.activatesAppOnShow == true {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     /// Opens the panel at the pointer, the way Windows' Win+V does.
@@ -100,12 +120,17 @@ final class ClipPickerPanelController: NSObject, NSWindowDelegate {
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
         // Clicking away has already moved focus to the app the user chose, so
-        // only hand focus back when this app still holds it.
-        if NSApp.isActive, let previousApplication {
+        // only hand focus back when this app still holds it. Re-activating the
+        // target otherwise is what makes web-view apps reset their cursor to
+        // the default input when the picker closes.
+        if activationPolicy?.restoresTargetOnHide == true,
+           NSApp.isActive,
+           let previousApplication {
             NSApp.yieldActivation(to: previousApplication)
             previousApplication.activate()
         }
         previousApplication = nil
+        activationPolicy = nil
     }
 
     // MARK: - Image preview
